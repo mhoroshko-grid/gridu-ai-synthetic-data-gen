@@ -17,6 +17,7 @@ services:
     ports:
       - "8501:8501"
     environment:
+      - PYTHONPATH=/app
       - GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json
       - PROJECT_ID=gd-gcp-gridu-genai
       - LOCATION=us-central1
