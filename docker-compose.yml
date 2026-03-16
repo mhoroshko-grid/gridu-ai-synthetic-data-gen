@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:15
+    container_name: genai_postgres
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: library_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  streamlit_app:
+    build: .
+    container_name: genai_streamlit
+    ports:
+      - "8501:8501"
+    environment:
+      - GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json
+      - PROJECT_ID=gd-gcp-gridu-genai
+      - LOCATION=us-central1
+      - DB_URL=postgresql://user:password@db:5432/library_db
+    volumes:
+      - .:/app
+      - ~/.config/gcloud:/root/.config/gcloud:ro
+    depends_on:
+      - db
+
+volumes:
+  postgres_data:
