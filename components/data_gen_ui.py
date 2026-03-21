@@ -23,8 +23,16 @@ st.markdown(
 engine = GeminiEngine()
 db = DatabaseManager()
 
-prompt_placeholder = st.empty()
+if "table_order" not in st.session_state:
+    st.session_state.table_order = []
+if "generated_data" not in st.session_state:
+    st.session_state.generated_data = None
+if "fk_context" not in st.session_state:
+    st.session_state.fk_context = {}
+if "is_generating" not in st.session_state:
+    st.session_state.is_generating = False
 
+prompt_placeholder = st.empty()
 preview_placeholder = st.empty()
 
 with prompt_placeholder.container(border=True):
@@ -88,7 +96,7 @@ if is_generating or has_data:
                     )
 
                     st.session_state.table_order = plan
-                    fk_context = {}
+                    current_fk_context = {}
                     generated_dfs = {}
 
                     for table in plan:
@@ -100,14 +108,14 @@ if is_generating or has_data:
                             style_notes=style,
                             temperature=temp,
                             max_tokens=max_t,
-                            context=fk_context,
+                            context=current_fk_context,
                         )
                         df = pd.DataFrame(data)
                         generated_dfs[table] = df
 
                         id_cols = [c for c in df.columns if "id" in c.lower()]
                         if id_cols:
-                            fk_context[table] = df[id_cols[0]].tolist()
+                            current_fk_context[table] = df[id_cols[0]].tolist()
 
                     with st.spinner(
                         "🔗 Finalizing relationships and resolving circular keys..."
@@ -120,7 +128,7 @@ if is_generating or has_data:
                                     table_name=table,
                                     ddl=st.session_state.ddl_content,
                                     current_data=df.to_json(),
-                                    full_context=fk_context,
+                                    full_context=current_fk_context,
                                 )
                                 df = pd.DataFrame(updated_data)
                                 generated_dfs[table] = df
@@ -128,6 +136,7 @@ if is_generating or has_data:
                     for table, df in generated_dfs.items():
                         db.save_table(df, table)
 
+                    st.session_state.fk_context = current_fk_context
                     st.session_state.generated_data = generated_dfs
                     st.session_state.is_generating = False
                     st.success("Dataset generated and circular references resolved!")
@@ -159,18 +168,36 @@ if is_generating or has_data:
                 with col_submit:
                     if st.button("✨ Submit", use_container_width=True):
                         with st.spinner(f"Refining {selected_table}..."):
-                            updated_data = engine.generate_data(
+                            semantic_context = {}
+                            for (
+                                table_name,
+                                df,
+                            ) in st.session_state.generated_data.items():
+                                name_cols = [
+                                    c
+                                    for c in df.columns
+                                    if any(x in c.lower() for x in ["name", "title"])
+                                ]
+                                id_cols = [c for c in df.columns if "id" in c.lower()]
+
+                                if name_cols and id_cols:
+                                    semantic_context[table_name] = dict(
+                                        zip(df[id_cols[0]], df[name_cols[0]])
+                                    )
+
+                            updated_data = engine.refine_table(
                                 table_name=selected_table,
                                 ddl=st.session_state.ddl_content,
-                                row_count=len(current_df),
-                                style_notes=f"Refinement: {edit_instr}. Preserve previous structure.",
+                                current_data=current_df.to_dict(orient="records"),
+                                instructions=edit_instr,
+                                semantic_context=semantic_context,
                                 temperature=temp,
-                                max_tokens=max_t,
-                                context=None,
                             )
+
                             new_df = pd.DataFrame(updated_data)
                             st.session_state.generated_data[selected_table] = new_df
                             db.save_table(new_df, selected_table)
+
                             st.success("Table updated!")
                             st.rerun()
 

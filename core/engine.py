@@ -122,3 +122,38 @@ class GeminiEngine:
             ),
         )
         return json.loads(response.text)
+
+    def refine_table(
+        self, table_name, ddl, current_data, instructions, semantic_context, temperature
+    ):
+        """
+        Refines existing table data while ensuring logical consistency
+        using semantic mapping of foreign keys.
+        """
+        system_instr = (
+            f"You are a data editor for the table '{table_name}'.\n"
+            f"USER INSTRUCTION: {instructions}\n\n"
+            "CRITICAL LOGICAL RULES:\n"
+            "1. MAINTAIN RELATIONSHIPS: Check the 'Semantic Mapping'. If a book is written by 'Tolkien', "
+            "it MUST use the ID associated with Tolkien in the mapping.\n"
+            "2. PRESERVE STRUCTURE: Do not add or remove rows, ONLY modify existing ones. Keep existing IDs unless the edit requires a change.\n"
+            "3. REALISM: Ensure the data remains factually consistent (e.g., don't attribute a real book to the wrong real author).\n"
+            "4. Output ONLY the raw JSON list."
+        )
+
+        user_msg = f"""
+        DDL: {ddl}
+        Current Data: {json.dumps(current_data)}
+        Semantic Mapping (ID to Name): {json.dumps(semantic_context)}
+        """
+
+        response = self.client.models.generate_content(
+            model=self.model_id,
+            contents=user_msg,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instr,
+                response_mime_type="application/json",
+                temperature=temperature,
+            ),
+        )
+        return json.loads(response.text)
