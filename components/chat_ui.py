@@ -106,7 +106,7 @@ if st.session_state.messages and st.session_state.messages[-1]["role"] == "user"
             if sql and plot_code:
                 try:
                     df = db.execute_raw_sql(sql)
-                    fig, ax = plt.subplots(figsize=(10, 6))
+                    fig, ax = plt.subplots(figsize=(10, 4))
                     exec(plot_code, {"sns": sns, "plt": plt, "df": df, "ax": ax})
                     st.pyplot(fig)
                     msg_data["plot_fig"] = fig
