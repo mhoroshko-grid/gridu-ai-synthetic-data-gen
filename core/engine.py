@@ -13,57 +13,112 @@ class GeminiEngine:
         )
         self.model_id = "gemini-2.0-flash-001"
 
+    @property
+    def generation_plan_schema(self):
+        return {
+            "type": "OBJECT",
+            "properties": {
+                "table_order": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "List of tables ordered by dependency (parents first).",
+                },
+                "row_count": {
+                    "type": "INTEGER",
+                    "description": "Number of rows to generate per table.",
+                    "default": 10,
+                },
+                "style_notes": {
+                    "type": "STRING",
+                    "description": "Thematic style notes (e.g., 'Historical French names').",
+                    "default": "Standard",
+                },
+            },
+            "required": ["table_order", "row_count", "style_notes"],
+        }
+
+    @property
+    def classification_schema(self):
+        """
+        Schema to strictly classify the user's intent and check safety.
+        """
+        return {
+            "type": "OBJECT",
+            "properties": {
+                "intent": {
+                    "type": "STRING",
+                    "enum": ["data_query", "visualization", "general_chat"],
+                    "description": "The classified intent of the user message.",
+                },
+                "is_safe": {
+                    "type": "BOOLEAN",
+                    "description": "True if the prompt is safe and relevant to the database/data topics.",
+                },
+                "reason": {
+                    "type": "STRING",
+                    "description": "Explanation for the classification and safety decision.",
+                },
+            },
+            "required": ["intent", "is_safe", "reason"],
+        }
+
+    @property
+    def analytics_schema(self):
+        """
+        Schema for the specific worker response (SQL, Plotting, and Explanation).
+        """
+        return {
+            "type": "OBJECT",
+            "properties": {
+                "intent": {
+                    "type": "STRING",
+                    "enum": ["data_query", "visualization", "general_chat"],
+                    "description": "The intent used for this response.",
+                },
+                "explanation": {
+                    "type": "STRING",
+                    "description": "Natural language response to the user.",
+                },
+                "sql": {
+                    "type": "STRING",
+                    "description": "The SQL query to execute. Required for data_query and visualization.",
+                },
+                "plot_code": {
+                    "type": "STRING",
+                    "description": "Python Seaborn code using 'df' and 'ax' for visualization intent.",
+                },
+                "is_safe": {
+                    "type": "BOOLEAN",
+                    "description": "Safety status passed through from classification.",
+                },
+            },
+            "required": ["explanation", "intent", "is_safe"],
+        }
+
     def analyze_generation_plan(self, ddl, instructions):
         """
-        Extracted ONCE.
-        Returns: table_order, row_count, style_notes
+        Extracted ONCE to determine the roadmap for data generation.
+        Uses Vertex AI Structured Output.
         """
-        extraction_tool = {
-            "name": "analyze_request",
-            "description": "Extracts generation parameters and table dependency order.",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "table_order": {
-                        "type": "ARRAY",
-                        "items": {"type": "STRING"},
-                        "description": (
-                            "The list of tables in order. If circular dependencies exist, "
-                            "order them by the most logical 'parent' and note that foreign keys "
-                            "may initially be null or self-generated to break the loop."
-                        ),
-                    },
-                    "row_count": {
-                        "type": "INTEGER",
-                        "description": "Number of rows to generate.",
-                        "default": 10,
-                    },
-                    "style_notes": {
-                        "type": "STRING",
-                        "description": "Style instructions like 'names from Poland'.",
-                        "default": "Standard",
-                    },
-                },
-                "required": ["table_order", "row_count"],
-            },
-        }
+        system_instr = (
+            "Extract generation parameters and logical table dependency order."
+        )
 
         response = self.client.models.generate_content(
             model=self.model_id,
-            contents=f"DDL: {ddl}\nPrompt: {instructions}",
+            contents=[f"DDL: {ddl}", f"User Instructions: {instructions}"],
             config=types.GenerateContentConfig(
-                tools=[types.Tool(function_declarations=[extraction_tool])],
-                tool_config=types.ToolConfig(
-                    function_calling_config=types.FunctionCallingConfig(mode="ANY")
-                ),
+                system_instruction=system_instr,
+                response_mime_type="application/json",
+                response_schema=self.generation_plan_schema,
             ),
         )
 
-        args = response.candidates[0].content.parts[0].function_call.args
+        res = response.parsed
         return (
-            args.get("table_order", []),
-            int(args.get("row_count", 10)),
-            args.get("style_notes", "Standard"),
+            res.get("table_order", []),
+            int(res.get("row_count", 10)),
+            res.get("style_notes", "Standard"),
         )
 
     def generate_data(
@@ -157,3 +212,86 @@ class GeminiEngine:
             ),
         )
         return json.loads(response.text)
+
+    def classify_intent(self, prompt, history):
+        """
+        Classifies the user's intent and verifies safety.
+        """
+        system_instr = (
+            "You are a router for a Data Assistant. Classify the user prompt based on conversation history. "
+            "Determine if they need a raw query (data_query), a chart (visualization), or just chat (general_chat)."
+        )
+
+        contents = []
+        for m in history:
+            role = "user" if m["role"] == "user" else "model"
+            contents.append(
+                types.Content(role=role, parts=[types.Part(text=m["content"])])
+            )
+        contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
+
+        response = self.client.models.generate_content(
+            model=self.model_id,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instr,
+                response_mime_type="application/json",
+                response_schema=self.classification_schema,
+            ),
+        )
+        return response.parsed
+
+    def get_analytics_response(self, prompt, ddl, history):
+        """
+        Unified entry point: First classifies intent, then generates the specific analytical content.
+        """
+        classification = self.classify_intent(prompt, history)
+
+        if not classification.get("is_safe", True):
+            return {
+                "intent": classification.get("intent", "general_chat"),
+                "is_safe": False,
+                "explanation": f"Guardrail: {classification.get('reason', 'Unsafe request.')}",
+                "sql": "",
+                "plot_code": "",
+            }
+
+        intent = classification.get("intent", "general_chat")
+
+        if intent == "data_query":
+            role_desc = "SQL Expert. Provide a relevant SQL query and an explanation."
+        elif intent == "visualization":
+            role_desc = "Data Scientist. Provide a SQL query AND Python Seaborn code using 'df' and 'ax'."
+        else:
+            role_desc = "Helpful Assistant. Answer the user's question concisely."
+
+        system_instr = (
+            f"You are a {role_desc}. Use the DDL context below:\n{ddl}\n\n"
+            "RULES:\n"
+            "1. CONTEXT: Resolve references like 'this book' or 'the result' by checking conversation history.\n"
+            "2. SQL: Ensure table and column names match the DDL exactly.\n"
+            "3. VIZ: Plot code must use the 'df' variable (the query result) and 'ax' (the pre-defined axis).\n"
+        )
+
+        contents = []
+        for m in history:
+            role = "user" if m["role"] == "user" else "model"
+            contents.append(
+                types.Content(role=role, parts=[types.Part(text=m["content"])])
+            )
+        contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
+
+        response = self.client.models.generate_content(
+            model=self.model_id,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instr,
+                response_mime_type="application/json",
+                response_schema=self.analytics_schema,
+            ),
+        )
+
+        parsed_res = response.parsed
+        parsed_res["intent"] = intent  # Ensure intent is consistent
+        parsed_res["is_safe"] = True
+        return parsed_res
