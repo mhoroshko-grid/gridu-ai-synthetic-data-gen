@@ -75,6 +75,7 @@ if st.session_state.messages and st.session_state.messages[-1]["role"] == "user"
         is_safe = res.get("is_safe", True)
         intent = res.get("intent", "general_chat")
         explanation = res.get("explanation", "")
+        trace_id = res.get("trace_id")
 
         if not is_safe:
             st.warning(explanation)
@@ -96,6 +97,13 @@ if st.session_state.messages and st.session_state.messages[-1]["role"] == "user"
                     st.dataframe(df)
                     msg_data["sql"] = sql
                     msg_data["df"] = df
+
+                    engine.run_sql_eval(
+                        trace_id=trace_id,
+                        ddl=st.session_state.ddl_content,
+                        user_prompt=user_prompt,
+                        generated_sql=sql,
+                    )
                 except Exception as e:
                     st.error(f"Initial Execution Error: {str(e)}")
                     msg_data["sql"] = sql

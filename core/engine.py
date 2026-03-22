@@ -418,6 +418,37 @@ class GeminiEngine:
             res["explanation"] = self.guardrails.detokenize_pii(
                 res.get("explanation", ""), pii_map
             )
+            res["trace_id"] = root_span.trace_id
 
             root_span.update(output=res)
             return res
+
+    @observe
+    def run_sql_eval(self, trace_id, ddl, user_prompt, generated_sql):
+        """
+        Asynchronous evaluation of SQL quality.
+        """
+        eval_prompt = f"""
+        DDL: {ddl}
+        User Request: {user_prompt}
+        Generated SQL: {generated_sql}
+        
+        Evaluate the SQL. Is it syntactically correct and does it answer the user's request?
+        Return a JSON: {{"score": 1-5, "reason": "string"}}
+        """
+
+        response = self.client.models.generate_content(
+            model="gemini-2.0-flash-001",
+            contents=eval_prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+
+        result = json.loads(response.text)
+
+        self.langfuse.create_score(
+            trace_id=trace_id,
+            name="sql_accuracy",
+            value=result.get("score"),
+            comment=result.get("reason"),
+            data_type="NUMERIC",
+        )
