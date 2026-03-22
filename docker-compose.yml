@@ -3,9 +3,9 @@ services:
     image: postgres:15
     container_name: genai_postgres
     environment:
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: library_db
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB}
     ports:
       - "5432:5432"
     volumes:
@@ -18,10 +18,13 @@ services:
       - "8501:8501"
     environment:
       - PYTHONPATH=/app
-      - GOOGLE_APPLICATION_CREDENTIALS=/root/.config/gcloud/application_default_credentials.json
-      - PROJECT_ID=gd-gcp-gridu-genai
-      - LOCATION=us-central1
-      - DB_URL=postgresql://user:password@db:5432/library_db
+      - GOOGLE_APPLICATION_CREDENTIALS=${APPLICATION_CREDENTIALS}
+      - PROJECT_ID=${PROJECT_ID}
+      - LOCATION=${LOCATION}
+      - DB_URL=${DB_URL}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL}
     volumes:
       - .:/app
       - ~/.config/gcloud:/root/.config/gcloud:ro

@@ -27,11 +27,8 @@ st.header("Talk to your data")
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "ddl" not in st.session_state:
-    if "ddl_content" in st.session_state:
-        st.session_state.ddl = st.session_state.ddl_content
-    else:
-        st.session_state.ddl = ""
+if "ddl_content" not in st.session_state:
+    st.session_state.ddl_content = ""
 for i, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
         if msg.get("intent") == "general_chat" or msg["role"] == "user":
@@ -72,7 +69,7 @@ if st.session_state.messages and st.session_state.messages[-1]["role"] == "user"
         with st.spinner("Gemini is analyzing context and generating response..."):
             history_context = st.session_state.messages[:-1]
             res = engine.get_analytics_response(
-                user_prompt, st.session_state.ddl, history_context
+                user_prompt, st.session_state.ddl_content, history_context
             )
 
         is_safe = res.get("is_safe", True)
@@ -80,7 +77,10 @@ if st.session_state.messages and st.session_state.messages[-1]["role"] == "user"
         explanation = res.get("explanation", "")
 
         if not is_safe:
-            st.error(explanation)
+            st.warning(explanation)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": explanation, "intent": "general_chat"}
+            )
             st.stop()
 
         msg_data = {"role": "assistant", "content": explanation, "intent": intent}

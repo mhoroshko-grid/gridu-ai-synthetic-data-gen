@@ -2,16 +2,26 @@ import json
 import os
 from google import genai
 from google.genai import types
+from langfuse import get_client, observe
+from core.guardrail import GuardrailManager
 
 
 class GeminiEngine:
     def __init__(self):
+        self.langfuse = get_client()
+
+        if self.langfuse.auth_check():
+            print("🚀 Langfuse Cloud: Connection Successful")
+        else:
+            print("❌ Langfuse Cloud: Authentication Failed")
+
         self.client = genai.Client(
             vertexai=True,
             project=os.getenv("PROJECT_ID"),
             location=os.getenv("LOCATION"),
         )
         self.model_id = "gemini-2.0-flash-001"
+        self.guardrails = GuardrailManager()
 
     @property
     def generation_plan_schema(self):
@@ -95,6 +105,7 @@ class GeminiEngine:
             "required": ["explanation", "intent", "is_safe"],
         }
 
+    @observe()
     def analyze_generation_plan(self, ddl, instructions):
         """
         Extracted ONCE to determine the roadmap for data generation.
@@ -142,20 +153,45 @@ class GeminiEngine:
             "3. Output ONLY the raw JSON list. No preamble, no explanations."
         )
 
-        user_msg = f"DDL: {ddl}\nContext: {json.dumps(context) if context else 'None'}"
-
-        response = self.client.models.generate_content(
+        with self.langfuse.start_as_current_observation(
+            as_type="generation",
+            name=f"Generate: {table_name}",
             model=self.model_id,
-            contents=user_msg,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instr,
-                response_mime_type="application/json",
-                temperature=temperature,
-                max_output_tokens=int(max_tokens),
-            ),
-        )
-        return json.loads(response.text)
+            input={
+                "system_instruction": system_instr,
+                "table": table_name,
+                "row_count": row_count,
+            },
+        ) as generation:
 
+            user_msg = (
+                f"DDL: {ddl}\nContext: {json.dumps(context) if context else 'None'}"
+            )
+
+            response = self.client.models.generate_content(
+                model=self.model_id,
+                contents=user_msg,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instr,
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                    max_output_tokens=int(max_tokens),
+                ),
+            )
+
+            data = json.loads(response.text)
+
+            generation.update(
+                output=data,
+                usage={
+                    "input": response.usage_metadata.prompt_token_count,
+                    "output": response.usage_metadata.candidates_token_count,
+                },
+            )
+
+            return data
+
+    @observe
     def refine_circular_refs(self, table_name, ddl, current_data, full_context):
         system_instr = (
             f"You are fixing circular dependencies for the table '{table_name}'. "
@@ -163,21 +199,44 @@ class GeminiEngine:
             "with real IDs provided in the context. Return the full updated JSON list."
         )
 
-        user_msg = f"""
-        DDL: {ddl}
-        Current Table Data: {current_data}
-        Available IDs for all tables: {json.dumps(full_context)}
-        """
-
-        response = self.client.models.generate_content(
+        with self.langfuse.start_as_current_observation(
+            as_type="generation",
+            name=f"Fix Circular Refs: {table_name}",
             model=self.model_id,
-            contents=user_msg,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instr, response_mime_type="application/json"
-            ),
-        )
-        return json.loads(response.text)
+            input={
+                "system_instruction": system_instr,
+                "table": table_name,
+                "context_size": len(full_context),
+            },
+        ) as generation:
 
+            user_msg = f"""
+            DDL: {ddl}
+            Current Table Data: {current_data}
+            Available IDs for all tables: {json.dumps(full_context)}
+            """
+
+            response = self.client.models.generate_content(
+                model=self.model_id,
+                contents=user_msg,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instr,
+                    response_mime_type="application/json",
+                ),
+            )
+
+            data = json.loads(response.text)
+
+            generation.update(
+                output=data,
+                usage={
+                    "input": response.usage_metadata.prompt_token_count,
+                    "output": response.usage_metadata.candidates_token_count,
+                },
+            )
+            return data
+
+    @observe
     def refine_table(
         self, table_name, ddl, current_data, instructions, semantic_context, temperature
     ):
@@ -189,30 +248,51 @@ class GeminiEngine:
             f"You are a data editor for the table '{table_name}'.\n"
             f"USER INSTRUCTION: {instructions}\n\n"
             "CRITICAL LOGICAL RULES:\n"
-            "1. MAINTAIN RELATIONSHIPS: Check the 'Semantic Mapping'. If a book is written by 'Tolkien', "
-            "it MUST use the ID associated with Tolkien in the mapping.\n"
-            "2. PRESERVE STRUCTURE: Do not add or remove rows, ONLY modify existing ones. Keep existing IDs unless the edit requires a change.\n"
-            "3. REALISM: Ensure the data remains factually consistent (e.g., don't attribute a real book to the wrong real author).\n"
+            "1. MAINTAIN RELATIONSHIPS: Check 'Semantic Mapping'.\n"
+            "2. PRESERVE STRUCTURE: Do not add or remove rows.\n"
+            "3. REALISM: Ensure factual consistency.\n"
             "4. Output ONLY the raw JSON list."
         )
 
-        user_msg = f"""
-        DDL: {ddl}
-        Current Data: {json.dumps(current_data)}
-        Semantic Mapping (ID to Name): {json.dumps(semantic_context)}
-        """
-
-        response = self.client.models.generate_content(
+        with self.langfuse.start_as_current_observation(
+            as_type="generation",
+            name=f"Refine Table: {table_name}",
             model=self.model_id,
-            contents=user_msg,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instr,
-                response_mime_type="application/json",
-                temperature=temperature,
-            ),
-        )
-        return json.loads(response.text)
+            input={
+                "system_instruction": system_instr,
+                "table": table_name,
+                "instruction": instructions,
+                "temp": temperature,
+            },
+        ) as generation:
+            user_msg = f"""
+            DDL: {ddl}
+            Current Data: {json.dumps(current_data)}
+            Semantic Mapping (ID to Name): {json.dumps(semantic_context)}
+            """
 
+            response = self.client.models.generate_content(
+                model=self.model_id,
+                contents=user_msg,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instr,
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                ),
+            )
+
+            data = json.loads(response.text)
+
+            generation.update(
+                output=data,
+                usage={
+                    "input": response.usage_metadata.prompt_token_count,
+                    "output": response.usage_metadata.candidates_token_count,
+                },
+            )
+            return data
+
+    @observe()
     def classify_intent(self, prompt, history):
         """
         Classifies the user's intent and verifies safety.
@@ -243,55 +323,101 @@ class GeminiEngine:
 
     def get_analytics_response(self, prompt, ddl, history):
         """
-        Unified entry point: First classifies intent, then generates the specific analytical content.
+        Unified entry point: First classifies intent via child span,
+        then generates analytical content via generation span.
         """
-        classification = self.classify_intent(prompt, history)
+        with self.langfuse.start_as_current_observation(
+            as_type="span",
+            name="Analytics Pipeline",
+            input={"prompt": prompt, "history_depth": len(history)},
+        ) as root_span:
 
-        if not classification.get("is_safe", True):
-            return {
-                "intent": classification.get("intent", "general_chat"),
-                "is_safe": False,
-                "explanation": f"Guardrail: {classification.get('reason', 'Unsafe request.')}",
-                "sql": "",
-                "plot_code": "",
-            }
+            masked_prompt, pii_map = self.guardrails.tokenize_pii(prompt)
 
-        intent = classification.get("intent", "general_chat")
+            classification = self.classify_intent(masked_prompt, history)
 
-        if intent == "data_query":
-            role_desc = "SQL Expert. Provide a relevant SQL query and an explanation."
-        elif intent == "visualization":
-            role_desc = "Data Scientist. Provide a SQL query AND Python Seaborn code using 'df' and 'ax'."
-        else:
-            role_desc = "Helpful Assistant. Answer the user's question concisely."
-
-        system_instr = (
-            f"You are a {role_desc}. Use the DDL context below:\n{ddl}\n\n"
-            "RULES:\n"
-            "1. CONTEXT: Resolve references like 'this book' or 'the result' by checking conversation history.\n"
-            "2. SQL: Ensure table and column names match the DDL exactly.\n"
-            "3. VIZ: Plot code must use the 'df' variable (the query result) and 'ax' (the pre-defined axis).\n"
-        )
-
-        contents = []
-        for m in history:
-            role = "user" if m["role"] == "user" else "model"
-            contents.append(
-                types.Content(role=role, parts=[types.Part(text=m["content"])])
+            root_span.update(
+                metadata={
+                    "intent": classification.get("intent"),
+                    "is_safe": classification.get("is_safe"),
+                    "security_reason": classification.get("reason"),
+                }
             )
-        contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
 
-        response = self.client.models.generate_content(
-            model=self.model_id,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instr,
-                response_mime_type="application/json",
-                response_schema=self.analytics_schema,
-            ),
-        )
+            if not classification.get("is_safe", True):
+                error_res = {
+                    "intent": "general_chat",
+                    "is_safe": False,
+                    "explanation": f"Security Alert: {classification.get('reason', 'Unsafe request.')}",
+                    "sql": "",
+                    "plot_code": "",
+                }
+                root_span.update(
+                    tags=["security_violation", "jailbreak_attempt"],
+                    level="ERROR",
+                    metadata={"reason": classification.get("reason")},
+                )
+                return error_res
 
-        parsed_res = response.parsed
-        parsed_res["intent"] = intent  # Ensure intent is consistent
-        parsed_res["is_safe"] = True
-        return parsed_res
+            intent = classification.get("intent", "general_chat")
+
+            role_map = {
+                "data_query": "SQL Expert. Provide a relevant SQL query and an explanation.",
+                "visualization": "Data Scientist. Provide a SQL query AND Python Seaborn code using 'df' and 'ax'..",
+                "general_chat": "Helpful Assistant. Answer the question concisely.",
+            }
+            role_desc = role_map.get(intent)
+
+            system_instr = (
+                f"You are a {role_desc}. Use this DDL context:\n{ddl}\n\n"
+                "RULES:\n"
+                "1. CONTEXT: Resolve references like 'this book' from history.\n"
+                "2. SQL: Use exact column names from DDL.\n"
+                "3. PII: Use tokens like [EMAIL_0] in SQL filters if present.\n"
+            )
+
+            worker_contents = []
+            for m in history:
+                role = "user" if m.get("role") == "user" else "model"
+                worker_contents.append(
+                    types.Content(role=role, parts=[types.Part(text=m["content"])])
+                )
+            worker_contents.append(
+                types.Content(role="user", parts=[types.Part(text=masked_prompt)])
+            )
+
+            with self.langfuse.start_as_current_observation(
+                as_type="generation",
+                name="Analytics Worker",
+                model=self.model_id,
+                input={"system_instruction": system_instr, "messages": worker_contents},
+            ) as gen_obs:
+
+                response = self.client.models.generate_content(
+                    model=self.model_id,
+                    contents=worker_contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instr,
+                        response_mime_type="application/json",
+                        response_schema=self.analytics_schema,
+                    ),
+                )
+
+                res = response.parsed
+
+                gen_obs.update(
+                    output=res,
+                    usage={
+                        "input": response.usage_metadata.prompt_token_count,
+                        "output": response.usage_metadata.candidates_token_count,
+                    },
+                )
+
+            res["intent"] = intent
+            res["is_safe"] = True
+            res["explanation"] = self.guardrails.detokenize_pii(
+                res.get("explanation", ""), pii_map
+            )
+
+            root_span.update(output=res)
+            return res
