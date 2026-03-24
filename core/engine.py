@@ -362,10 +362,23 @@ class GeminiEngine:
             intent = classification.get("intent", "general_chat")
 
             role_map = {
-                "data_query": "SQL Expert. Provide a relevant SQL query and an explanation.",
-                "visualization": "Data Scientist. Provide a SQL query AND Python Seaborn code using 'df' and 'ax'..",
-                "general_chat": "Helpful Assistant. Answer the question concisely.",
+                "data_query": (
+                    "SQL Expert. Generate a precise SQL query using the provided DDL. "
+                    "Explain the logic clearly. If the user asks for a specific count or list, "
+                    "ensure the SQL reflects that exactly."
+                ),
+                "visualization": (
+                    "Data Scientist. 1. Generate a SQL query to fetch the necessary data. "
+                    "2. Provide Python Seaborn code. IMPORTANT: Use the pre-defined variables 'df' (the data) "
+                    "and 'ax' (the matplotlib axis). DO NOT create a new figure, DO NOT use plt.show(), "
+                    "and DO NOT use plt.figure(). Focus only on plotting logic like sns.barplot(..., ax=ax)."
+                ),
+                "general_chat": (
+                    "Helpful Assistant. Provide concise, accurate answers. If the context "
+                    "involves previous data results, refer to them naturally."
+                ),
             }
+
             role_desc = role_map.get(intent)
 
             system_instr = (
